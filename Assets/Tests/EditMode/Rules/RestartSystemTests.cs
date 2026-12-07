@@ -1,0 +1,170 @@
+using LunarDeploy.Combat;
+using LunarDeploy.Effects;
+using LunarDeploy.Enemies;
+using LunarDeploy.Pickups;
+using LunarDeploy.Player;
+using LunarDeploy.Rules;
+using LunarDeploy.Simulation;
+using LunarDeploy.Weapons;
+using NUnit.Framework;
+using Unity.Entities;
+using Unity.Mathematics;
+using Unity.Transforms;
+
+namespace LunarDeploy.Tests.Rules
+{
+    internal class RestartSystemTests
+    {
+        private static readonly float3 SpawnPosition = new(0f, -6f, 0f);
+
+        private World world;
+        private EntityManager entityManager;
+        private SystemHandle system;
+        private Entity rules;
+        private Entity spawner;
+        private Entity player;
+
+        [SetUp]
+        public void SetUp()
+        {
+            world = new World("RestartSystemTest");
+            entityManager = world.EntityManager;
+            system = world.CreateSystem<RestartSystem>();
+
+            rules = entityManager.CreateEntity(typeof(GameState), typeof(InitialGameState));
+            entityManager.SetComponentData(rules, new InitialGameState { Value = new GameState { Lives = 3 } });
+            entityManager.SetComponentData(rules, new GameState { Phase = GamePhase.GameOver, Score = 4200, Kills = 30, RoundsCleared = 2, ElapsedSeconds = 80f });
+
+            spawner = entityManager.CreateEntity(typeof(EnemySpawner), typeof(InitialEnemySpawner));
+            entityManager.SetComponentData(spawner, new InitialEnemySpawner { Value = new EnemySpawner { Interval = 1f, Timer = 1f } });
+            entityManager.SetComponentData(spawner, new EnemySpawner { Interval = 0.4f, Phase = SpawnerPhase.Break });
+
+            player = entityManager.CreateEntity(typeof(PlayerTag), typeof(Health), typeof(LocalTransform), typeof(Invulnerability), typeof(PlayerSpawn));
+            entityManager.SetComponentData(player, new Health { Value = 0, Max = 3 });
+            entityManager.SetComponentData(player, LocalTransform.FromPosition(new float3(4f, 2f, 0f)));
+            entityManager.SetComponentData(player, new Invulnerability { OnRespawn = 2f });
+            entityManager.SetComponentData(player, new PlayerSpawn { Position = SpawnPosition });
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            world.Dispose();
+        }
+
+        [Test]
+        public void Update_Requested_ClearsLeftoverPickupsAndSparks()
+        {
+            entityManager.CreateEntity(typeof(Pickup));
+            entityManager.CreateEntity(typeof(Spark));
+            Request();
+
+            system.Update(world.Unmanaged);
+
+            Assert.That(Count<Pickup>() + Count<Spark>(), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Update_Requested_ReturnsToTheStartingGun()
+        {
+            entityManager.AddComponentData(player, new Weapon { Timer = 0.5f });
+            entityManager.AddComponentData(player, new WeaponLevel { Level = 2, Applied = 2 });
+            Request();
+
+            system.Update(world.Unmanaged);
+
+            Assert.That(entityManager.GetComponentData<Weapon>(player).Timer, Is.EqualTo(0f));
+            Assert.That(entityManager.GetComponentData<WeaponLevel>(player).Level, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Update_NoRequest_ChangesNothing()
+        {
+            system.Update(world.Unmanaged);
+
+            Assert.That(entityManager.GetComponentData<GameState>(rules).Phase, Is.EqualTo(GamePhase.GameOver));
+        }
+
+        [Test]
+        public void Update_Requested_ClearsEnemiesAndBulletsOnly()
+        {
+            entityManager.CreateEntity(typeof(EnemyTag));
+            entityManager.CreateEntity(typeof(PlayerBulletTag));
+            entityManager.CreateEntity(typeof(EnemyBulletTag));
+            Request();
+
+            system.Update(world.Unmanaged);
+
+            Assert.That(Count<EnemyTag>() + Count<PlayerBulletTag>() + Count<EnemyBulletTag>(), Is.EqualTo(0));
+            Assert.That(entityManager.Exists(player), Is.True);
+            Assert.That(entityManager.Exists(spawner), Is.True);
+        }
+
+        [Test]
+        public void Update_Requested_ResetsStateSpawnerAndPlayer()
+        {
+            Request();
+
+            system.Update(world.Unmanaged);
+
+            var state = entityManager.GetComponentData<GameState>(rules);
+            Assert.That(state.Phase, Is.EqualTo(GamePhase.Playing));
+            Assert.That(state.Lives, Is.EqualTo(3));
+            Assert.That(state.Score + state.Kills + state.RoundsCleared, Is.EqualTo(0));
+            Assert.That(state.ElapsedSeconds, Is.EqualTo(0f));
+
+            Assert.That(entityManager.GetComponentData<EnemySpawner>(spawner).Interval, Is.EqualTo(1f));
+            Assert.That(entityManager.GetComponentData<EnemySpawner>(spawner).Phase, Is.EqualTo(SpawnerPhase.Spawning));
+
+            Assert.That(entityManager.GetComponentData<Health>(player).Value, Is.EqualTo(3));
+            Assert.That(entityManager.GetComponentData<LocalTransform>(player).Position, Is.EqualTo(SpawnPosition));
+            Assert.That(entityManager.GetComponentData<Invulnerability>(player).Remaining, Is.EqualTo(2f));
+        }
+
+        // Restart resets the round, not the player's progress: the saved win count comes in on the request.
+        [Test]
+        public void Update_RequestedWithWins_KeepsTheWinCount()
+        {
+            entityManager.AddComponentData(entityManager.CreateEntity(), new RestartRequest { Wins = 2 });
+
+            system.Update(world.Unmanaged);
+
+            Assert.That(entityManager.GetComponentData<GameState>(rules).Wins, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Update_Requested_ConsumesTheRequest()
+        {
+            Request();
+
+            system.Update(world.Unmanaged);
+
+            Assert.That(Count<RestartRequest>(), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Update_Requested_StopsALeftoverShockwaveAndDropsScarMarks()
+        {
+            var effects = entityManager.CreateEntity(typeof(Shockwave));
+            entityManager.SetComponentData(effects, new Shockwave { Origin = new float2(1f, 2f), Radius = 6f, Active = true });
+            entityManager.AddBuffer<ScarMark>(effects).Add(new ScarMark { Life = 1f });
+            Request();
+
+            system.Update(world.Unmanaged);
+
+            Assert.That(entityManager.GetComponentData<Shockwave>(effects).Active, Is.False, "a frozen wave must not resume into the new round");
+            Assert.That(entityManager.GetBuffer<ScarMark>(effects).Length, Is.EqualTo(0));
+        }
+
+        private void Request()
+        {
+            entityManager.CreateEntity(typeof(RestartRequest));
+        }
+
+        private int Count<T>() where T : unmanaged, IComponentData
+        {
+            using var query = entityManager.CreateEntityQuery(typeof(T));
+            return query.CalculateEntityCount();
+        }
+    }
+}

@@ -1,0 +1,81 @@
+using Unity.Entities;
+
+namespace LunarDeploy.Simulation
+{
+    public enum GamePhase : byte
+    {
+        Playing,
+        GameOver,
+        Victory,
+
+        /// <summary>
+        /// Baked starting phase: content is loaded but the round has not begun. The loader starts
+        /// it with a RestartRequest. Declared last so a default GameState is still Playing.
+        /// </summary>
+        Ready,
+    }
+
+    public static class GamePhaseExtensions
+    {
+        /// <summary>The round has ended and the result dialog applies.</summary>
+        public static bool IsRoundOver(this GamePhase phase)
+        {
+            return phase == GamePhase.GameOver || phase == GamePhase.Victory;
+        }
+    }
+
+    /// <summary>Singleton: the round's state and stats. The HUD reads this; nothing else in UI touches entities.</summary>
+    public struct GameState : IComponentData
+    {
+        public GamePhase Phase;
+        public int Score;
+        public int Lives;
+        public int Kills;
+        public int RoundsCleared;
+        public float ElapsedSeconds;
+
+        /// <summary>Levels won before this round; every win condition's target grows with it.</summary>
+        public int Wins;
+
+        /// <summary>Round time (<see cref="ElapsedSeconds"/>) before which no power pickup may drop.</summary>
+        public float NextPowerDropAt;
+
+        /// <summary>
+        /// The stats when this level began. Objectives count from here, so continuing after a
+        /// victory resets them while score, kills and rounds keep adding up.
+        /// </summary>
+        public int LevelStartScore;
+        public int LevelStartKills;
+        public int LevelStartRounds;
+        public float LevelStartSeconds;
+
+        /// <summary>The most lives the player can hold: the starting lives.</summary>
+        public int MaxLives;
+
+        /// <summary>Player bullets that hit an enemy without killing it, ever increasing; the sound cues play each new one.</summary>
+        public int EnemyHits;
+
+        /// <summary>Enemies the shockwave destroyed, ever increasing; the sound cues pop each (no score, no kill count).</summary>
+        public int WaveKills;
+
+        public readonly bool IsPlaying => Phase == GamePhase.Playing;
+    }
+
+    /// <summary>Singleton: the <see cref="GameState"/> a round starts from, kept for "play again".</summary>
+    public struct InitialGameState : IComponentData
+    {
+        public GameState Value;
+    }
+
+    /// <summary>A one-shot request entity: after a victory, keep playing with fresh, harder objectives.</summary>
+    public struct ContinueRequest : IComponentData
+    {
+    }
+
+    /// <summary>A one-shot request entity: the UI creates it, <see cref="RestartSystem"/> consumes it.</summary>
+    public struct RestartRequest : IComponentData
+    {
+        /// <summary>The saved win count (the UI owns persistence), so the new round's targets match it.</summary>
+        public int Wins;
+    }
+}

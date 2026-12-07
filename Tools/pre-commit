@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Lunar Deploy pre-commit hook: style audit (incl. cognitive complexity) on staged .cs,
+# the auditor's self-tests when it changes, Mermaid validation on staged .md.
+# Install once:  git config core.hooksPath Tools   (keeps the hooks tracked in-repo)
+#
+# Checks run against the WORKING TREE, not the staged blob — a partially staged file is judged
+# by what's on disk. Stage everything, or commit from a clean tree, if that ever matters.
+#
+# A missing interpreter SKIPS its check loudly rather than blocking the commit. Tools are probed
+# by running them, not with `command -v`: on Windows, python3/node can resolve to a Microsoft
+# Store alias stub that exists on PATH but fails on execution.
+
+set -uo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT" || exit 1
+
+FAILED=0
+SKIPPED=""
+
+staged()
+{
+    git diff --cached --name-only --diff-filter=ACM | grep -E "$1" || true
+}
+
+PY=""
+for candidate in python3 python py; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "pass" >/dev/null 2>&1; then
+        PY="$candidate"
+        break
+    fi
+done
+
+# ---------------------------------------------------------------- C# style audit
+
+STAGED_CS=$(staged '^Assets/Source/.*\.cs$')
+if [ -n "$STAGED_CS" ]; then
+    if [ -z "$PY" ]; then
+        SKIPPED="${SKIPPED}  • style audit — no working Python (install it, or the audit never runs)\n"
+    else
+        printf '🔍 Style audit on staged C#...\n'
+        CS_FAILED=0
+        while IFS= read -r FILE; do
+            [ -z "$FILE" ] && continue
+            # Show the report just for failing files so a clean commit stays quiet.
+            if ! OUTPUT=$("$PY" Tools/style_audit.py --file "$FILE" 2>&1); then
+                printf '\n❌ %s\n%s\n' "$FILE" "$OUTPUT"
+                CS_FAILED=1
+            fi
+        done <<< "$STAGED_CS"
+
+        if [ $CS_FAILED -eq 0 ]; then
+            printf '✅ Style audit passed.\n'
+        else
+            FAILED=1
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------- Auditor self-tests
+
+if [ -n "$(staged '^Tools/(style_audit|test_style_audit)\.py$')" ]; then
+    if [ -z "$PY" ]; then
+        SKIPPED="${SKIPPED}  • style audit self-tests — no working Python\n"
+    else
+        printf '🔍 Style audit self-tests...\n'
+        if ! "$PY" Tools/test_style_audit.py >/dev/null 2>&1; then
+            printf '\n❌ Tools/test_style_audit.py failed — run it for details.\n'
+            FAILED=1
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------- Mermaid diagrams
+
+DIAGRAM_FILES=""
+while IFS= read -r FILE; do
+    [ -z "$FILE" ] && continue
+    [ -f "$FILE" ] || continue
+    if grep -q '^[[:space:]]*```[[:space:]]*mermaid[[:space:]]*$' "$FILE"; then
+        DIAGRAM_FILES="$DIAGRAM_FILES $FILE"
+    fi
+done <<< "$(staged '\.md$')"
+
+if [ -n "$DIAGRAM_FILES" ]; then
+    if ! command -v node >/dev/null 2>&1 || ! node --version >/dev/null 2>&1; then
+        SKIPPED="${SKIPPED}  • Mermaid validation — Node not found (broken diagrams will not be caught)\n"
+    else
+        printf '🔍 Validating Mermaid diagrams...\n'
+        # shellcheck disable=SC2086
+        if ! node Tools/validate-mermaid.mjs $DIAGRAM_FILES; then
+            FAILED=1
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------- Result
+
+if [ -n "$SKIPPED" ]; then
+    printf '\n⚠️  Checks skipped:\n'
+    printf "$SKIPPED"
+fi
+
+if [ $FAILED -eq 1 ]; then
+    printf '\n⛔ Commit blocked. Fix the findings above, or commit with --no-verify to skip.\n'
+    exit 1
+fi
+
+exit 0

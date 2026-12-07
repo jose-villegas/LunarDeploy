@@ -1,0 +1,323 @@
+using LunarDeploy.Combat;
+using LunarDeploy.Effects;
+using LunarDeploy.Player;
+using LunarDeploy.Rules;
+using LunarDeploy.Simulation;
+using NUnit.Framework;
+using Unity.Entities;
+using Unity.Mathematics;
+using Unity.Transforms;
+
+namespace LunarDeploy.Tests.Combat
+{
+    internal class CollisionSystemTests
+    {
+        private const float ColliderRadius = 0.5f;
+        private const float BulletRadius = 0.1f;
+
+        private World world;
+        private EntityManager entityManager;
+        private SystemHandle system;
+
+        [SetUp]
+        public void SetUp()
+        {
+            world = new World("CollisionSystemTest");
+            entityManager = world.EntityManager;
+            system = world.CreateSystem<CollisionSystem>();
+
+            entityManager.CreateSingleton(new GameState { Score = 0, Lives = 3 });
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            world.Dispose();
+        }
+
+        [Test]
+        public void Update_PlayerBulletOverlapsEnemy_ReducesEnemyHealthByContactDamage()
+        {
+            var enemy = CreateEnemy(float2.zero, health: 5, scoreValue: 10);
+            CreatePlayerBullet(float2.zero, damage: 3);
+
+            Step();
+
+            Assert.That(entityManager.GetComponentData<Health>(enemy).Value, Is.EqualTo(2));
+        }
+
+        // Regression: EnabledRefRW<Dead> alone only matches entities whose Dead is already enabled.
+        // Without [WithPresent(typeof(Dead))] a hit bullet is never flagged, so it keeps travelling
+        // and keeps hitting.
+        [Test]
+        public void Update_PlayerBulletOverlapsEnemy_MarksBulletDead()
+        {
+            CreateEnemy(float2.zero, health: 5, scoreValue: 10);
+            var bullet = CreatePlayerBullet(float2.zero, damage: 1);
+
+            Step();
+
+            Assert.That(entityManager.IsComponentEnabled<Dead>(bullet), Is.True);
+        }
+
+        // Enemy and bullet overlap but hash into different grid cells: the 3x3 neighbour search must find it.
+        [TestCase(1.95f, 0.5f, 2.05f, 0.5f, TestName = "Update_OverlapAcrossVerticalCellEdge_Hits")]
+        [TestCase(0.5f, 1.95f, 0.5f, 2.05f, TestName = "Update_OverlapAcrossHorizontalCellEdge_Hits")]
+        [TestCase(1.95f, 1.95f, 2.05f, 2.05f, TestName = "Update_OverlapAcrossCellCorner_Hits")]
+        [TestCase(-0.05f, -0.05f, 0.05f, 0.05f, TestName = "Update_OverlapAcrossOriginCorner_Hits")]
+        public void Update_OverlapAcrossCellBoundary_Hits(float enemyX, float enemyY, float bulletX, float bulletY)
+        {
+            var enemyPosition = new float2(enemyX, enemyY);
+            var bulletPosition = new float2(bulletX, bulletY);
+            Assume.That(CollisionSystem.CellOf(enemyPosition), Is.Not.EqualTo(CollisionSystem.CellOf(bulletPosition)));
+
+            var enemy = CreateEnemy(enemyPosition, health: 5, scoreValue: 10);
+            CreatePlayerBullet(bulletPosition, damage: 1);
+
+            Step();
+
+            Assert.That(entityManager.GetComponentData<Health>(enemy).Value, Is.EqualTo(4));
+        }
+
+        // Stress mode keeps the full collision cost (bullets still hit and die) but applies no outcome.
+        [Test]
+        public void Update_StressActive_BulletConsumedButNoDamage()
+        {
+            entityManager.CreateSingleton(new Stress { Level = 2 });
+            var enemy = CreateEnemy(float2.zero, health: 5, scoreValue: 10);
+            var bullet = CreatePlayerBullet(float2.zero, damage: 3);
+
+            Step();
+
+            Assert.That(entityManager.IsComponentEnabled<Dead>(bullet), Is.True);
+            Assert.That(entityManager.GetComponentData<Health>(enemy).Value, Is.EqualTo(5));
+            Assert.That(GetGameState().Score, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void Update_EnemyKilled_AppendsOneExplosionAtItsPosition()
+        {
+            var effects = entityManager.CreateEntity(typeof(ScreenShake));
+            entityManager.AddBuffer<ExplosionEvent>(effects);
+            var enemy = CreateEnemy(new float2(3f, 4f), health: 1, scoreValue: 10);
+            entityManager.AddComponentData(enemy, new Explosion { SparkCount = 8, Trauma = 0.2f });
+            CreatePlayerBullet(new float2(3f, 4f), damage: 1);
+            CreatePlayerBullet(new float2(3f, 4f), damage: 1);
+
+            Step();
+
+            var events = entityManager.GetBuffer<ExplosionEvent>(effects);
+            Assert.That(events.Length, Is.EqualTo(1), "two hits, one kill, one explosion");
+            Assert.That(events[0].Position, Is.EqualTo(new float2(3f, 4f)));
+            Assert.That(events[0].Explosion.SparkCount, Is.EqualTo(8));
+        }
+
+        [Test]
+        public void Update_EnemyKilled_PostsItsScarMarkWhereItDied()
+        {
+            var effects = entityManager.CreateEntity(typeof(ScreenShake));
+            entityManager.AddBuffer<ExplosionEvent>(effects);
+            entityManager.AddBuffer<ScarMark>(effects);
+            var enemy = CreateEnemy(new float2(3f, 4f), health: 1, scoreValue: 10);
+            var builder = new BlobBuilder(Unity.Collections.Allocator.Temp);
+            ref var shape = ref builder.ConstructRoot<ScarShape>();
+            builder.Allocate(ref shape.Segments, 1)[0] = new float4(-0.5f, 0f, 0.5f, 0f);
+            var blob = builder.CreateBlobAssetReference<ScarShape>(Unity.Collections.Allocator.Persistent);
+            builder.Dispose();
+            entityManager.AddComponentData(enemy, new DeathScar { Shape = blob, Color = new float4(1f, 0.5f, 0.2f, 1f) });
+            CreatePlayerBullet(new float2(3.2f, 4f), damage: 1);
+
+            Step();
+
+            var marks = entityManager.GetBuffer<ScarMark>(effects);
+            Assert.That(marks.Length, Is.EqualTo(1));
+            Assert.That(marks[0].Position, Is.EqualTo(new float2(3f, 4f)));
+            Assert.That(marks[0].Color, Is.EqualTo(new float4(1f, 0.5f, 0.2f, 1f)));
+            Assert.That(marks[0].Life, Is.EqualTo(1f), "a kill's scar lasts the usual time");
+            blob.Dispose();
+        }
+
+        [Test]
+        public void Update_EnemyHitNotKilled_AppendsItsHitBurstWhereTheBulletLanded()
+        {
+            var effects = entityManager.CreateEntity(typeof(ScreenShake));
+            entityManager.AddBuffer<ExplosionEvent>(effects);
+            var enemy = CreateEnemy(new float2(3f, 4f), health: 5, scoreValue: 10);
+            entityManager.AddComponentData(enemy, new Explosion { SparkCount = 8, Trauma = 0.2f, HitSparkCount = 3, HitTrauma = 0f });
+            CreatePlayerBullet(new float2(3.2f, 4f), damage: 1);
+
+            Step();
+
+            var events = entityManager.GetBuffer<ExplosionEvent>(effects);
+            Assert.That(events.Length, Is.EqualTo(1));
+            Assert.That(events[0].Position, Is.EqualTo(new float2(3.2f, 4f)));
+            Assert.That(events[0].Explosion.SparkCount, Is.EqualTo(3), "the hit burst, not the kill burst");
+            Assert.That(events[0].Explosion.Trauma, Is.EqualTo(0f));
+            Assert.That(GetGameState().EnemyHits, Is.EqualTo(1), "counted for the hit sound");
+        }
+
+        // The player has no Dead tag: its death burst is PlayerLifeSystem's, so a fatal hit adds no hit burst.
+        [Test]
+        public void Update_PlayerHitToZero_AddsNoHitBurst()
+        {
+            var effects = entityManager.CreateEntity(typeof(ScreenShake));
+            entityManager.AddBuffer<ExplosionEvent>(effects);
+            var player = CreatePlayer(float2.zero, health: 1, invulnerabilityRemaining: 0f, onHit: 1f);
+            entityManager.AddComponentData(player, new Explosion { SparkCount = 40, HitSparkCount = 10, HitTrauma = 0.3f });
+            CreateEnemyBullet(float2.zero, damage: 1);
+
+            Step();
+
+            Assert.That(entityManager.GetComponentData<Health>(player).Value, Is.EqualTo(0));
+            Assert.That(entityManager.GetBuffer<ExplosionEvent>(effects).Length, Is.EqualTo(0));
+            Assert.That(GetGameState().EnemyHits, Is.EqualTo(0), "the player's hits aren't enemy hits");
+        }
+
+        [Test]
+        public void Update_EnemyKilled_PostsItsRoundScaledScoreForTheHud()
+        {
+            var effects = entityManager.CreateEntity(typeof(ScreenShake));
+            entityManager.AddBuffer<ScorePopup>(effects);
+            entityManager.CreateSingleton(new WinRules { ScoreBonusPerRound = 0.5f });
+            var state = GetGameState();
+            state.RoundsCleared = 2;
+            entityManager.SetComponentData(entityManager.CreateEntityQuery(typeof(GameState)).GetSingletonEntity(), state);
+            CreateEnemy(new float2(3f, 4f), health: 1, scoreValue: 100);
+            CreatePlayerBullet(new float2(3f, 4f), damage: 1);
+
+            Step();
+
+            var popups = entityManager.GetBuffer<ScorePopup>(effects);
+            Assert.That(popups.Length, Is.EqualTo(1));
+            Assert.That(popups[0].Value, Is.EqualTo(200), "100 x (1 + 2 rounds x 0.5)");
+            Assert.That(popups[0].Position, Is.EqualTo(new float2(3f, 4f)));
+            Assert.That(popups[0].Sequence, Is.EqualTo(1));
+            Assert.That(GetGameState().Score, Is.EqualTo(200));
+        }
+
+        // The HUD reads by sequence and never clears the buffer, so the simulation keeps it bounded.
+        [Test]
+        public void Update_ManyKills_KeepsOnlyTheNewestPopupsWithRisingSequence()
+        {
+            var effects = entityManager.CreateEntity(typeof(ScreenShake));
+            entityManager.AddBuffer<ScorePopup>(effects);
+            for (var i = 0; i < ScorePopup.Capacity + 5; i++)
+            {
+                var position = new float2(i * 3f, 0f);
+                CreateEnemy(position, health: 1, scoreValue: 10);
+                CreatePlayerBullet(position, damage: 1);
+            }
+
+            Step();
+
+            var popups = entityManager.GetBuffer<ScorePopup>(effects);
+            Assert.That(popups.Length, Is.EqualTo(ScorePopup.Capacity));
+            Assert.That(popups[popups.Length - 1].Sequence, Is.EqualTo(ScorePopup.Capacity + 5));
+        }
+
+        [Test]
+        public void Update_PlayerBulletOutOfReach_NothingHappens()
+        {
+            var enemy = CreateEnemy(float2.zero, health: 5, scoreValue: 10);
+            var bullet = CreatePlayerBullet(new float2(50f, 50f), damage: 3);
+
+            Step();
+
+            Assert.That(entityManager.GetComponentData<Health>(enemy).Value, Is.EqualTo(5));
+            Assert.That(entityManager.IsComponentEnabled<Dead>(bullet), Is.False);
+        }
+
+        [Test]
+        public void Update_EnemyKilledByTwoBulletsInSameStep_ScoreIncreasesByScoreValueExactlyOnce()
+        {
+            var enemy = CreateEnemy(float2.zero, health: 1, scoreValue: 10);
+            CreatePlayerBullet(float2.zero, damage: 1);
+            CreatePlayerBullet(float2.zero, damage: 1);
+
+            Step();
+
+            Assert.That(entityManager.IsComponentEnabled<Dead>(enemy), Is.True);
+            Assert.That(GetGameState().Score, Is.EqualTo(10));
+        }
+
+        [Test]
+        public void Update_InvulnerablePlayer_IgnoresEnemyBulletAndBulletNotConsumed()
+        {
+            var player = CreatePlayer(float2.zero, health: 10, invulnerabilityRemaining: 1f, onHit: 2f);
+            var bullet = CreateEnemyBullet(float2.zero, damage: 5);
+
+            Step();
+
+            Assert.That(entityManager.GetComponentData<Health>(player).Value, Is.EqualTo(10));
+            Assert.That(entityManager.IsComponentEnabled<Dead>(bullet), Is.False);
+        }
+
+        [Test]
+        public void Update_EnemyBulletHitsPlayer_SetsInvulnerabilityRemainingToOnHit()
+        {
+            var player = CreatePlayer(float2.zero, health: 10, invulnerabilityRemaining: 0f, onHit: 2f);
+            CreateEnemyBullet(float2.zero, damage: 3);
+
+            Step();
+
+            Assert.That(entityManager.GetComponentData<Health>(player).Value, Is.EqualTo(7));
+            Assert.That(entityManager.GetComponentData<Invulnerability>(player).Remaining, Is.EqualTo(2f));
+        }
+
+        private Entity CreatePlayer(float2 position, int health, float invulnerabilityRemaining, float onHit)
+        {
+            var entity = entityManager.CreateEntity(typeof(PlayerTag), typeof(LocalTransform), typeof(CircleCollider), typeof(Health), typeof(Invulnerability));
+            entityManager.SetComponentData(entity, LocalTransform.FromPosition(new float3(position, 0f)));
+            entityManager.SetComponentData(entity, new CircleCollider { Radius = ColliderRadius });
+            entityManager.SetComponentData(entity, new Health { Value = health, Max = health });
+            entityManager.SetComponentData(entity, new Invulnerability { Remaining = invulnerabilityRemaining, OnHit = onHit, OnRespawn = onHit });
+            return entity;
+        }
+
+        private Entity CreateEnemy(float2 position, int health, int scoreValue)
+        {
+            var entity = entityManager.CreateEntity(
+                typeof(EnemyTag), typeof(LocalTransform), typeof(CircleCollider),
+                typeof(Health), typeof(ScoreValue), typeof(ContactDamage), typeof(Dead));
+            entityManager.SetComponentData(entity, LocalTransform.FromPosition(new float3(position, 0f)));
+            entityManager.SetComponentData(entity, new CircleCollider { Radius = ColliderRadius });
+            entityManager.SetComponentData(entity, new Health { Value = health, Max = health });
+            entityManager.SetComponentData(entity, new ScoreValue { Value = scoreValue });
+            entityManager.SetComponentData(entity, new ContactDamage { Value = 1 });
+            entityManager.SetComponentEnabled<Dead>(entity, false);
+            return entity;
+        }
+
+        private Entity CreatePlayerBullet(float2 position, int damage)
+        {
+            return CreateBullet<PlayerBulletTag>(position, damage);
+        }
+
+        private Entity CreateEnemyBullet(float2 position, int damage)
+        {
+            return CreateBullet<EnemyBulletTag>(position, damage);
+        }
+
+        private Entity CreateBullet<TFaction>(float2 position, int damage)
+            where TFaction : unmanaged, IComponentData
+        {
+            var entity = entityManager.CreateEntity(typeof(TFaction), typeof(LocalTransform), typeof(CircleCollider), typeof(ContactDamage), typeof(Dead));
+            entityManager.SetComponentData(entity, LocalTransform.FromPosition(new float3(position, 0f)));
+            entityManager.SetComponentData(entity, new CircleCollider { Radius = BulletRadius });
+            entityManager.SetComponentData(entity, new ContactDamage { Value = damage });
+            entityManager.SetComponentEnabled<Dead>(entity, false);
+            return entity;
+        }
+
+        private GameState GetGameState()
+        {
+            return entityManager.CreateEntityQuery(typeof(GameState)).GetSingleton<GameState>();
+        }
+
+        private void Step()
+        {
+            system.Update(world.Unmanaged);
+            entityManager.CompleteAllTrackedJobs();
+        }
+    }
+}

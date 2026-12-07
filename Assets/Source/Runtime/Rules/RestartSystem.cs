@@ -1,0 +1,103 @@
+using LunarDeploy.Combat;
+using LunarDeploy.Effects;
+using LunarDeploy.Enemies;
+using LunarDeploy.Pickups;
+using LunarDeploy.Player;
+using LunarDeploy.Simulation;
+using LunarDeploy.Weapons;
+using Unity.Burst;
+using Unity.Collections;
+using Unity.Entities;
+using Unity.Mathematics;
+using Unity.Transforms;
+
+namespace LunarDeploy.Rules
+{
+    /// <summary>
+    /// "Play again" without reloading anything: clears every enemy and bullet, stops a shockwave the
+    /// last round left mid-flight, then resets the round state, the spawner and the player to their
+    /// baked starting values. Runs before the simulation
+    /// so the first step after a restart already sees a clean field.
+    /// </summary>
+    [BurstCompile]
+    [UpdateInGroup(typeof(InitializationSystemGroup))]
+    public partial struct RestartSystem : ISystem
+    {
+        private EntityQuery transientQuery;
+        private EntityQuery requestQuery;
+
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
+        {
+            transientQuery = SystemAPI.QueryBuilder().WithAny<EnemyTag, PlayerBulletTag, EnemyBulletTag, Spark, Pickup>().Build();
+            requestQuery = SystemAPI.QueryBuilder().WithAll<RestartRequest>().Build();
+            state.RequireForUpdate(requestQuery);
+        }
+
+        // A deliberate sync point, only on the frame a restart is requested. Destroys go through a
+        // command buffer like everywhere else, played back immediately.
+        [BurstCompile]
+        public void OnUpdate(ref SystemState state)
+        {
+            var commands = new EntityCommandBuffer(Allocator.Temp);
+            commands.DestroyEntity(transientQuery, EntityQueryCaptureMode.AtPlayback);
+            commands.DestroyEntity(requestQuery, EntityQueryCaptureMode.AtPlayback);
+
+            var wins = 0;
+            foreach (var request in SystemAPI.Query<RefRO<RestartRequest>>())
+            {
+                wins = math.max(wins, request.ValueRO.Wins);
+            }
+
+            // A wave frozen mid-flight by the game over would resume into the new round and clear it.
+            foreach (var wave in SystemAPI.Query<RefRW<Shockwave>>())
+            {
+                wave.ValueRW = default;
+            }
+
+            foreach (var marks in SystemAPI.Query<DynamicBuffer<ScarMark>>())
+            {
+                marks.Clear();
+            }
+
+            foreach (var (gameState, initial) in SystemAPI.Query<RefRW<GameState>, RefRO<InitialGameState>>())
+            {
+                gameState.ValueRW = initial.ValueRO.Value;
+                gameState.ValueRW.Wins = wins;
+            }
+
+            foreach (var (spawner, initial) in SystemAPI.Query<RefRW<EnemySpawner>, RefRO<InitialEnemySpawner>>())
+            {
+                spawner.ValueRW = initial.ValueRO.Value;
+            }
+
+            foreach (var (health, transform, invulnerability, spawn) in
+                     SystemAPI.Query<RefRW<Health>, RefRW<LocalTransform>, RefRW<Invulnerability>, RefRO<PlayerSpawn>>()
+                         .WithAll<PlayerTag>())
+            {
+                health.ValueRW.Value = health.ValueRO.Max;
+                transform.ValueRW.Position = spawn.ValueRO.Position;
+                transform.ValueRW.Rotation = quaternion.identity;
+                invulnerability.ValueRW.Remaining = invulnerability.ValueRO.OnRespawn;
+            }
+
+            foreach (var movement in SystemAPI.Query<RefRW<PlayerMovement>>())
+            {
+                movement.ValueRW.Lean = 0f;
+            }
+
+            foreach (var weapon in SystemAPI.Query<RefRW<Weapon>>())
+            {
+                weapon.ValueRW.Timer = 0f;
+            }
+
+            foreach (var level in SystemAPI.Query<RefRW<WeaponLevel>>())
+            {
+                level.ValueRW.Level = 0;
+            }
+
+            commands.Playback(state.EntityManager);
+            commands.Dispose();
+        }
+    }
+}

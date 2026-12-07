@@ -1,0 +1,151 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &3063941606595923904
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 7053953930710161624}
+  - component: {fileID: 9044347082280318783}
+  - component: {fileID: 6693836643523473002}
+  - component: {fileID: 6600620525747587174}
+  - component: {fileID: 8107045175719633958}
+  - component: {fileID: 4634147654782149982}
+  - component: {fileID: 6986066770270749334}
+  m_Layer: 0
+  m_Name: Turret
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &7053953930710161624
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1.5, y: 1.5, z: 1.5}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &9044347082280318783
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 643cd63e8ff2b8e4e9026206220f1c79, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: LunarDeploy.Runtime::LunarDeploy.Rendering.SpriteAuthoring
+  material: {fileID: 2100000, guid: 616342ef1a65a174cb1c2dbb458bffe0, type: 2}
+--- !u!114 &6693836643523473002
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f678a01fd5bd6d0449d835357da6900f, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: LunarDeploy.Runtime::LunarDeploy.Combat.HealthAuthoring
+  health: 6
+  hitboxRadius: 0.5
+--- !u!114 &6600620525747587174
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d8bebcc96a7fdb34bb019da0e76f15e4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: LunarDeploy.Runtime::LunarDeploy.Enemies.EnemyAuthoring
+  speed: 1.6
+  score: 250
+  contactDamage: 1
+  motion: 3
+  rateDegrees: 200
+  pulseAmount: 0.1
+  fireKick: 0.2
+  fireKickTime: 0.18
+--- !u!114 &8107045175719633958
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5c9fda3e0b9208f4fa2b90f1eaec51d5, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: LunarDeploy.Runtime::LunarDeploy.Weapons.EmitterAuthoring
+  bulletPrefab: {fileID: 672687310267171595, guid: 6501321158d2a5a48803c813b764ff57, type: 3}
+  pattern: 2
+  bulletsPerVolley: 14
+  interval: 1.3
+  initialDelay: 0.5
+  bulletSpeed: 3
+  spreadDegrees: 30
+  spinDegrees: 10
+--- !u!114 &4634147654782149982
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 41bdd4039db38a6418bcd45ec0ce3f82, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: LunarDeploy.Runtime::LunarDeploy.Effects.ExplosionAuthoring
+  sparkPrefab: {fileID: 6078863929606794638, guid: e3cdcfb0e94e55c44a28d281e92a4429, type: 3}
+  sparkCount: 24
+  sparkSpeed: 7
+  trauma: 0.25
+  hitSparkCount: 5
+  hitSparkSpeed: 4
+  hitTrauma: 0
+  scarSegments:
+  - {x: -0.29, y: 0.29, z: 0.29, w: 0.29}
+  - {x: 0.29, y: 0.29, z: 0.29, w: -0.29}
+  - {x: 0.29, y: -0.29, z: -0.29, w: -0.29}
+  - {x: -0.29, y: -0.29, z: -0.29, w: 0.29}
+  - {x: -0.12, y: 0.12, z: 0.12, w: 0.12}
+  - {x: 0.12, y: 0.12, z: 0.12, w: -0.12}
+  - {x: 0.12, y: -0.12, z: -0.12, w: -0.12}
+  - {x: -0.12, y: -0.12, z: -0.12, w: 0.12}
+  scarColor: {r: 0.3, g: 1.1, b: 0.5, a: 1}
+--- !u!114 &6986066770270749334
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3063941606595923904}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4b84bf6f66ae6214980456dc7fcfcbe9, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: LunarDeploy.Runtime::LunarDeploy.Pickups.DropAuthoring
+  healthPickup: {fileID: 3377966986096143855, guid: 2f58cd0c6e0665144bd0589b62f98e0b, type: 3}
+  healthChance: 0.12
+  powerPickup: {fileID: 1791655477646417515, guid: 7bf7197b68348a341acedf84eccf5543, type: 3}
+  powerChance: 0.12

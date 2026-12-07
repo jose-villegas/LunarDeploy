@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Lunar Deploy pre-push hook: tests must be green before anything leaves the machine.
+# Install once:  git config core.hooksPath Tools
+#
+#   EditMode  always.
+#   PlayMode  only when the branch touches what the boot test covers (loader, phases, scenes,
+#             UI, Addressables, setup code); it costs a play-mode entry, so skip it otherwise.
+#
+# Uses the official Unity CLI either way:
+#   editor open  -> compile + Tools/run-tests.sh inside it (Pipeline package), no second Unity instance
+#   editor closed -> `unity test` in batch mode (exit 8 = tests failed, anything else = no verdict)
+# If the CLI is missing, the push goes through with a loud warning rather than silently.
+
+set -uo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT" || exit 1
+
+PLAYMODE_PATHS='^(Assets/Source/Runtime/Presentation/|Assets/Source/Runtime/Simulation/|Assets/Source/Runtime/Rules/|Assets/Source/Editor/Setup/|Assets/Scenes/|Assets/UI/|Assets/AddressableAssetsData/|Assets/Tests/PlayMode/)'
+
+# Git may run hooks without the user's shell profile; the CLI installs per-user here.
+[ -n "${LOCALAPPDATA:-}" ] && PATH="$(cygpath -u "$LOCALAPPDATA" 2>/dev/null || echo "$LOCALAPPDATA")/Unity/bin:$PATH"
+
+if ! command -v unity >/dev/null 2>&1; then
+    printf '⚠️  Unity CLI not on PATH — tests NOT run before this push.\n'
+    exit 0
+fi
+
+MODES=(editmode)
+BASE=$(git merge-base HEAD origin/main 2>/dev/null)
+if [ -z "$BASE" ] || git diff --name-only "$BASE"..HEAD | grep -qE "$PLAYMODE_PATHS"; then
+    MODES+=(playmode)
+fi
+
+# 0 green, 1 failed, anything else no verdict; blocks the push unless green.
+verdict()
+{
+    case $2 in
+        0) printf '✅ %s tests green.\n' "$1" ;;
+        1) printf '⛔ Push blocked: %s tests failed. Push with --no-verify to skip.\n' "$1"; exit 1 ;;
+        *) printf '⛔ Push blocked: no %s verdict (editor busy or unreachable, or the run did not finish).\n' "$1"; exit 1 ;;
+    esac
+}
+
+if unity status --format json --no-banner 2>/dev/null | grep -q '"state": "ready"'; then
+    printf '🔍 Editor open — compiling, then running %s in it...\n' "${MODES[*]}"
+    Tools/recompile.sh
+    case $? in
+        0) ;;
+        1) printf '⛔ Push blocked: the project does not compile.\n'; exit 1 ;;
+        *) printf '⛔ Push blocked: no verdict — the editor did not respond (click into it, then push again).\n'; exit 1 ;;
+    esac
+
+    for mode in "${MODES[@]}"; do
+        Tools/run-tests.sh "$mode"
+        verdict "$mode" $?
+    done
+else
+    printf '🔍 Editor closed — running %s in batch mode...\n' "${MODES[*]}"
+    for mode in "${MODES[@]}"; do
+        [ "$mode" = playmode ] && BATCH=PlayMode || BATCH=EditMode
+        unity test "$ROOT" --mode "$BATCH" --output "$ROOT/Logs/pre-push-$mode.xml" --timeout 900 --no-banner 2>&1 | tail -5
+        STATUS=${PIPESTATUS[0]}
+        [ "$STATUS" -eq 8 ] && STATUS=1
+        verdict "$mode" "$STATUS"
+    done
+fi
+
+exit 0
